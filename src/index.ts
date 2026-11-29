@@ -12,6 +12,7 @@ import { type Chapter, id3Tag, readChapters } from "./id3";
 import { cleanLinks, type Link, linkHost, linkLabel, markdownLinks, type Notes, type NotesMeta, notesHtml, notesMeta, notesText, parseNotesMeta } from "./notes";
 import { CHUNK_CHARS, chunkTimes, chunkVtt, DIVIDER, HEADING, isPermanent, mp3Duration, speak, speakChunk, type TtsEnv } from "./tts";
 import type { Cue } from "./edge-tts";
+import { type Item, itemMeta } from "./item";
 
 export interface Env extends TtsEnv {
 	AUDIO: R2Bucket;
@@ -31,41 +32,6 @@ export interface Env extends TtsEnv {
 // A job with `chunk` speaks one chunk. A job with `join` puts the chunks together into one episode.
 // `run` names one try of the whole item, so jobs from an older try do nothing.
 type Job = { id: string; run?: string; chunk?: number; join?: boolean; debug?: "edge" | "workers-ai" | "extract"; url?: string; force?: boolean; text?: string; format?: string; pause?: number; voice?: string; rate?: string; pitch?: string; volume?: string; clarify?: boolean; lang?: string; notes?: boolean };
-
-type Status = "queued" | "processing" | "done" | "failed";
-type Item = {
-	id: string;
-	url: string;
-	status: Status;
-	created: string;
-	title?: string;
-	byline?: string;
-	site?: string;
-	excerpt?: string;
-	bytes?: number;
-	duration?: number;
-	engine?: string;
-	chars?: number;
-	error?: string;
-	updated?: string;
-	part?: number; // Set on long articles that are split into several episodes.
-	parts?: number;
-	words?: number;
-	image?: string; // Article image (og:image), used as episode art.
-	lang?: string; // Language of the page, such as "en-GB" (from <html lang>, og:locale or Content-Language). The clarifications use it.
-	chapters?: number;
-	text?: boolean; // Made from text sent to /add, not from a web page.
-	saved?: boolean; // A copy of the text is kept forever in read/<id>.md.
-	pdf?: boolean; // The original PDF is kept forever in read/<id>.pdf.
-	gone?: boolean; // The audio was deleted after RETENTION_DAYS. Only the text is left (🍖 MEAT).
-	aired?: string; // When the audio was last made, if it was made again. The feed uses it for the date.
-	transcript?: boolean; // A timed transcript is in audio/<id>.vtt. It is deleted with the audio.
-	attempt?: number; // The queue try that is running, or that ran last.
-	retryAt?: string; // When the queue tries again, after a failed try.
-	run?: string; // The current try. Its chunks are in chunks/<id>/<run>/.
-	chunks?: number; // How many chunks the current try speaks.
-	progress?: { done: number; last: number }; // Status page only, never saved: chunks done, and the time of the last one.
-};
 
 // Text for one episode, with the headings that become chapters.
 type PartText = { text: string; headings: string[] };
@@ -102,25 +68,55 @@ const MAX_TEXT = 400_000;
 const audioKey = (id: string) => `audio/${id}.mp3`;
 const transcriptKey = (id: string) => `audio/${id}.vtt`;
 
-async function saveItem(env: Env, item: Item): Promise<void> {
+// The R2 etag of each item as it was loaded or saved. A fenced save writes only if nobody changed the item since then.
+const etags = new WeakMap<Item, string>();
+
+/**
+ * Save an item. With fence, write only if the item did not change since this copy was loaded (or saved), and return false if it did.
+ * A fenced save never brings back a deleted item, and never writes over a ♻️ RECHOMP or a newer result.
+ */
+async function saveItem(env: Env, item: Item, fence = false): Promise<boolean> {
 	item.updated = new Date().toISOString();
-	const meta: Item = { ...item };
-	// customMetadata is limited to 2 KB in total.
-	meta.title = meta.title?.slice(0, 300);
-	meta.excerpt = meta.excerpt?.slice(0, 600);
-	meta.byline = meta.byline?.slice(0, 120);
-	meta.error = meta.error?.slice(0, 300);
-	meta.url = meta.url.slice(0, 500);
-	const json = JSON.stringify(meta);
-	await env.AUDIO.put(itemKey(item.id), JSON.stringify(item), {
+	const obj = await env.AUDIO.put(itemKey(item.id), JSON.stringify({ ...item, progress: undefined }), {
 		httpMetadata: { contentType: "application/json" },
-		customMetadata: { item: json },
+		customMetadata: { item: itemMeta(item) },
+		...(fence ? { onlyIf: { etagMatches: etags.get(item) ?? "never-loaded" } } : {}),
 	});
+	if (!obj) return false;
+	etags.set(item, obj.etag);
+	return true;
 }
 
 async function loadItem(env: Env, id: string): Promise<Item | null> {
 	const obj = await env.AUDIO.get(itemKey(id));
-	return obj ? ((await obj.json()) as Item) : null;
+	if (!obj) return null;
+	const item = (await obj.json()) as Item;
+	etags.set(item, obj.etag);
+	return item;
+}
+
+/**
+ * Change an item from outside its running job (♻️ RECHOMP, the cron, a failed chunk). Load the newest copy, apply change, and save it fenced.
+ * If another write came first, try again on the new copy. change returns false to leave the item as it is. Returns the saved item, or null.
+ */
+async function updateItem(env: Env, id: string, change: (item: Item) => boolean | void | Promise<boolean | void>): Promise<Item | null> {
+	for (let i = 0; i < 5; i++) {
+		const item = await loadItem(env, id);
+		if (!item || (await change(item)) === false) return null;
+		if (await saveItem(env, item, true)) return item;
+	}
+	throw new Error(`Podchast: item ${id} kept changing`);
+}
+
+/** Delete an item and all its files. */
+async function purge(env: Env, id: string): Promise<void> {
+	await env.AUDIO.delete([itemKey(id), audioKey(id), transcriptKey(id), partKey(id), readKey(id), pdfKey(id), notesKey(id)]);
+	await deletePrefix(env, `chunks/${id}/`);
+}
+
+/** A job lost a fenced save. If the reason is a 🗑️ DELETE, remove the files the job wrote after it. */
+async function purgeIfDeleted(env: Env, id: string): Promise<void> {
+	if (!(await env.AUDIO.head(itemKey(id)))) await purge(env, id);
 }
 
 async function listItems(env: Env): Promise<Item[]> {
@@ -131,7 +127,9 @@ async function listItems(env: Env): Promise<Item[]> {
 		for (const o of page.objects) {
 			try {
 				items.push(JSON.parse(o.customMetadata?.item ?? ""));
-			} catch {}
+			} catch {
+				console.error(`Cannot read the list copy of ${o.key}`);
+			}
 		}
 		cursor = page.truncated ? page.cursor : undefined;
 	} while (cursor);
@@ -225,8 +223,16 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 /** Add a link or text. A link that is already in the ABYSS is not added again: the old item is used, and chewed again if it needs it. */
 async function addItem(env: Env, add: AddRequest): Promise<{ item: Item; same?: string }> {
 	if (add.target && !add.content && !add.pdf) {
-		const old = (await listItems(env)).find((i) => i.url === add.target && (i.part ?? 1) === 1);
-		const item = old && (await loadItem(env, old.id));
+		// The list copy of a URL is cut to 500 characters, so check the full URL in the item.
+		const key = add.target.slice(0, 500);
+		let item: Item | null = null;
+		for (const old of (await listItems(env)).filter((i) => i.url === key && (i.part ?? 1) === 1)) {
+			const full = await loadItem(env, old.id);
+			if (full?.url === add.target) {
+				item = full;
+				break;
+			}
+		}
 		if (item) {
 			const v = view(item);
 			if (v.state === "chewing" || v.state === "waiting") return { item, same: "Already in my 🕳️ ABYSS. I am still 🦷 CHEWING it." };
@@ -256,19 +262,25 @@ async function rechomp(env: Env, found: Item): Promise<Item> {
 	let item = found;
 	// The text of a later part is deleted when the part is done. Then re-chomp the whole article from part 1.
 	if ((item.part ?? 1) > 1 && !(await env.AUDIO.head(partKey(item.id)))) item = (await loadItem(env, rootId(item.id))) ?? item;
-	const force = item.status === "done";
-	if (!force) {
-		// Remove the length of the "spat out" clip from an earlier failure.
-		item.bytes = undefined;
-		item.duration = undefined;
-	}
-	item.status = "queued";
-	item.error = undefined;
-	item.attempt = undefined;
-	item.retryAt = undefined;
-	await saveItem(env, item);
-	await env.JOBS.send({ id: item.id, force });
-	return item;
+	let force = false;
+	// A fenced change: a job that is still running for the old try then cannot save over it, and stops.
+	const saved = await updateItem(env, item.id, (i) => {
+		force = i.status === "done";
+		if (!force) {
+			// Remove the length of the "spat out" clip from an earlier failure.
+			i.bytes = undefined;
+			i.duration = undefined;
+		}
+		i.status = "queued";
+		i.error = undefined;
+		i.attempt = undefined;
+		i.retryAt = undefined;
+		i.run = undefined;
+		i.chunks = undefined;
+	});
+	if (!saved) return item;
+	await env.JOBS.send({ id: saved.id, force });
+	return saved;
 }
 
 async function serveAudio(env: Env, req: Request, id: string, download?: string): Promise<Response> {
@@ -404,6 +416,8 @@ const RUN_MS = 16 * 60_000;
 const STUCK_MS = 45 * 60_000;
 // A job that waits this long after its retry time is lost.
 const LATE_MS = 60 * 60_000;
+// The daily cron fails an item with no progress for this long. All 5 attempts with their waits take less than 1 hour.
+const LOST_MS = 6 * 60 * 60_000;
 
 type View = { state: "chewing" | "waiting" | "done" | "meat" | "stuck" | "failed"; step: string; reason?: string };
 
@@ -971,7 +985,7 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
 	if (a === "icon-192.png") return png(icon192);
 	if (a === "icon-512.png") return png(icon512);
 	if (a === "delete" && b && b !== FAILED_ID && req.method === "POST") {
-		await env.AUDIO.delete([itemKey(b), audioKey(b), transcriptKey(b), partKey(b), readKey(b), pdfKey(b), notesKey(b)]);
+		await purge(env, b);
 		return Response.redirect(`${origin}/${env.TOKEN}`, 303);
 	}
 	if (a === "read" && b) return serveRead(env, origin, b);
@@ -1130,30 +1144,65 @@ async function processJob(env: Env, job: Job, attempt: number): Promise<void> {
 	return prepareJob(env, job, attempt);
 }
 
-/** Save a failed attempt on the item. On the last attempt the item fails. Returns true if the queue should try again. */
-async function attemptFailed(env: Env, item: Item, e: unknown, attempt: number, where = ""): Promise<boolean> {
+/**
+ * Save a failed attempt on the item. On the last attempt the item fails. Returns true if the queue should try again.
+ * Prepare and join jobs own the item, so their save is fenced against the copy they loaded: if a ♻️ RECHOMP or a 🗑️ DELETE came first, they stop.
+ * Chunk jobs run side by side (shared), so they change the newest copy, but only if it is still the same try.
+ */
+async function attemptFailed(env: Env, item: Item, e: unknown, attempt: number, where = "", shared = false): Promise<boolean> {
 	const msg = String((e as Error)?.message ?? e);
 	console.error(`Job ${item.id}${where} attempt ${attempt} failed:`, msg);
-	item.error = where ? `${msg} (${where.trim()}, attempt ${attempt}/${MAX_ATTEMPTS})` : msg;
+	const error = where ? `${msg} (${where.trim()}, attempt ${attempt}/${MAX_ATTEMPTS})` : msg;
 	// Do not retry an error that a retry cannot fix.
 	const last = attempt >= MAX_ATTEMPTS || isPermanent(e);
-	if (last) {
-		item.status = "failed";
-		item.attempt = attempt;
-		item.retryAt = undefined;
-		await addFailureClip(env, item);
-	} else if (!where) {
-		item.status = "queued";
-		item.retryAt = new Date(Date.now() + retryDelay(attempt) * 1000).toISOString();
+	const apply = async (i: Item) => {
+		i.error = error;
+		if (last) {
+			i.attempt = attempt;
+			await giveUp(env, i, error);
+		} else if (!where) {
+			i.status = "queued";
+			i.retryAt = new Date(Date.now() + retryDelay(attempt) * 1000).toISOString();
+		}
+	};
+	let saved: boolean;
+	if (shared) saved = !!(await updateItem(env, item.id, (i) => (i.status === "processing" && i.run === item.run ? apply(i) : false)));
+	else {
+		await apply(item);
+		saved = await saveItem(env, item, true);
 	}
-	await saveItem(env, item);
+	if (!saved) {
+		await purgeIfDeleted(env, item.id);
+		return false;
+	}
 	return !last;
+}
+
+/**
+ * The item cannot be made. It fails and gets the "spat out" clip.
+ * But if a ♻️ RECHOMP of a done episode failed, its old audio is still there: keep it, and keep the episode.
+ */
+async function giveUp(env: Env, item: Item, error: string): Promise<void> {
+	item.retryAt = undefined;
+	item.run = undefined;
+	item.chunks = undefined;
+	if (!item.gone && item.bytes && (await env.AUDIO.head(audioKey(item.id)))) {
+		item.status = "done";
+		item.error = `${error} Kept the old 💥 NOISES.`;
+		return;
+	}
+	item.status = "failed";
+	item.error = error;
+	await addFailureClip(env, item);
 }
 
 /** Step 1: read the article, plan the chunks, and queue one job for each chunk. */
 async function prepareJob(env: Env, job: Job, attempt: number): Promise<void> {
 	const item = await loadItem(env, job.id);
-	if (!item || (item.status === "done" && !job.force)) return;
+	if (!item) return;
+	// Only a queued item, a done item with force (♻️ RECHOMP), or a try that Cloudflare stopped (a lower attempt) can start.
+	// Anything else is an old or a second job for the same try: a failed item, or a double ♻️ RECHOMP.
+	if (item.status === "done" ? !job.force : item.status === "failed" || (item.status === "processing" && !(item.attempt !== undefined && item.attempt < attempt))) return;
 	// A run that Cloudflare stops (too much CPU) cannot save an error. The next attempt finds it still "processing".
 	const stopped = item.status === "processing" && item.attempt !== undefined && item.attempt < attempt;
 	item.error = stopped ? `Cloudflare: exceededCpu (attempt ${item.attempt}/${MAX_ATTEMPTS})` : undefined;
@@ -1169,7 +1218,7 @@ async function prepareJob(env: Env, job: Job, attempt: number): Promise<void> {
 	}
 	// Re-chomp of 🍖 MEAT or of a done episode: read the kept text again. It gets a new date.
 	const again = !!(item.gone || job.force);
-	await saveItem(env, item);
+	if (!(await saveItem(env, item, true))) return;
 	try {
 		// Older items: a part 2 or later keeps its own text in parts/.
 		const { text, headings } = item.part ? await partText(env, item) : await loadArticle(env, item);
@@ -1187,7 +1236,8 @@ async function prepareJob(env: Env, job: Job, attempt: number): Promise<void> {
 		item.run = run;
 		item.chunks = chunks.length;
 		item.attempt = undefined;
-		await saveItem(env, item);
+		// If the item changed (♻️ RECHOMP or 🗑️ DELETE), stop here and queue no chunks. The plan is left for the 7-day lifecycle rule.
+		if (!(await saveItem(env, item, true))) return purgeIfDeleted(env, item.id);
 		// A queue batch takes at most 100 messages.
 		for (let i = 0; i < chunks.length; i += 100) {
 			await env.JOBS.sendBatch(chunks.slice(i, i + 100).map((_, k) => ({ body: { id: item.id, run, chunk: i + k } })));
@@ -1216,7 +1266,7 @@ async function chunkJob(env: Env, job: Job, attempt: number): Promise<void> {
 		// Load the item again: other chunks may have changed it.
 		const fresh = await loadItem(env, job.id);
 		if (!fresh || fresh.run !== job.run || fresh.status !== "processing") return;
-		if (await attemptFailed(env, fresh, e, attempt, ` chunk ${n + 1}/${plan.chunks.length}`)) throw e;
+		if (await attemptFailed(env, fresh, e, attempt, ` chunk ${n + 1}/${plan.chunks.length}`, true)) throw e;
 		return;
 	}
 	if ((await countChunks(env, dir)) >= plan.chunks.length) await env.JOBS.send({ id: item.id, run: job.run, join: true });
@@ -1297,10 +1347,13 @@ async function joinJob(env: Env, job: Job, attempt: number): Promise<void> {
 			item.gone = undefined;
 			item.aired = new Date().toISOString();
 		}
-		await saveItem(env, item);
+		// Two joins can run for one try (two last chunks, or a message sent twice). Only the first save wins.
+		// A ♻️ RECHOMP or a 🗑️ DELETE during the join also wins. Then this join stops, and removes its files if the item is gone.
+		if (!(await saveItem(env, item, true))) return purgeIfDeleted(env, item.id);
 		await saveNotes(env, item.id, { ...(await loadNotes(env, item.id)), chapters: chapters.length >= 2 ? chapters : undefined });
 		if (item.parts || item.text) await env.AUDIO.delete(partKey(item.id));
-		await deletePrefix(env, `chunks/${item.id}/`);
+		// Only this try's chunks. A newer try (after a ♻️ RECHOMP) may be using its own folder.
+		await deletePrefix(env, dir);
 	} catch (e) {
 		if (await attemptFailed(env, item, e, attempt, " join")) throw e;
 	}
@@ -1565,14 +1618,28 @@ export default {
 			} while (cursor);
 		}
 		// Mark done items whose audio is old (or already deleted by the lifecycle rule).
-		for (const item of await listItems(env)) {
+		const items = await withProgress(env, await listItems(env));
+		for (const item of items) {
 			if (item.status !== "done" || item.gone || Date.parse(item.aired ?? item.created) > cutoff) continue;
 			if (await env.AUDIO.head(audioKey(item.id))) continue;
-			const full = await loadItem(env, item.id);
-			if (!full) continue;
-			full.gone = true;
-			full.transcript = undefined;
-			await saveItem(env, full);
+			await updateItem(env, item.id, (i) => {
+				if (i.status !== "done" || i.gone) return false;
+				i.gone = true;
+				i.transcript = undefined;
+			});
+		}
+		// Give up on items with no progress for a long time. Their queue message is lost, or Cloudflare stopped the last attempt,
+		// so no code is left to save a result. Without this they stay 🧊 STUCK, and never show in the feed.
+		for (const item of items) {
+			if (item.status !== "queued" && item.status !== "processing") continue;
+			const last = Math.max(Date.parse(item.updated ?? item.created), item.progress?.last ?? 0);
+			if (Date.now() - last < LOST_MS) continue;
+			await updateItem(env, item.id, async (i) => {
+				// Only if nothing changed since the list was read.
+				if (i.updated !== item.updated || i.status !== item.status) return false;
+				const hours = Math.round((Date.now() - last) / 3_600_000);
+				await giveUp(env, i, `Podchast: no progress for ${hours} hours. The job is lost, or Cloudflare stopped it.${i.error ? ` Before that, ${i.error}` : ""}`);
+			});
 		}
 	},
 
