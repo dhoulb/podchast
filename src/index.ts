@@ -884,7 +884,11 @@ function markdownToHtml(md: string): string {
 			list.items.push(inline(li[2]));
 			continue;
 		}
-		if (list) flush();
+		// A line after a list item, before a blank line, is part of that item ("a search\n  summary").
+		if (list) {
+			list.items[list.items.length - 1] += ` ${inline(line.trim())}`;
+			continue;
+		}
 		para.push(inline(line.trim()));
 	}
 	if (fence) out.push(`<pre>${esc(fence.join("\n"))}</pre>`);
