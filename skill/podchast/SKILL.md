@@ -34,16 +34,23 @@ JSON
 ```
 
 - `content`: plain text or Markdown. Headings become chapters. Limit: 400,000 characters.
+- Send the text as it is. Do not rewrite it, reflow it, or run it through a script first.
 - `title`: optional, but set one. It is the episode name in the podcast app.
 - `url`: optional with `content`. It becomes the source link.
 - Build the JSON with a tool (for example `jq -n --arg t "$TITLE" --arg c "$CONTENT" '{title:$t,content:$c}'`) so quotes and new lines are escaped.
 - No shell? Any HTTP tool that can send a JSON POST works.
 
-## Writing for the ear
+## Markdown is fine
 
-- Write full sentences. Spell out symbols. Do not use tables, code blocks or bare URLs, because the voice reads them literally.
-- Use headings to split long pieces into chapters.
-- Very long text is fine. It becomes one episode, with chapters from the headings.
+PODCHAST makes the text ready for the voice itself. Send Markdown as it is: headings, lists, links, bold, quotes, tables, footnotes and line breaks. Do not change it to make it "easier to read aloud".
+
+- Headings become chapters, with pauses.
+- Lists, paragraphs and dividers get the right pauses.
+- Links keep their text. Bare URLs are made short.
+- Code blocks are not read aloud.
+- Table rows are read one row at a time.
+
+If you write the text yourself (a summary or notes), write normal Markdown. Very long text is fine. It becomes one episode, with chapters from the headings.
 
 ## After sending
 

@@ -28,7 +28,7 @@ Example:
 curl -sS -X POST "{{ORIGIN}}/<TOKEN>/add" -H 'Content-Type: application/json' -d '{"url":"https://example.com/article"}'
 ```
 
-Write text for the ear: full sentences, no tables, no code blocks, no bare URLs. The voice reads them literally.
+Send Markdown as it is. Do not rewrite or reflow it for the voice first: PODCHAST does that itself. Headings become chapters, lists and paragraphs get pauses, link text is kept, bare URLs are made short, code blocks are not read, and table rows are read one at a time.
 
 ## Other URLs
 
