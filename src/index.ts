@@ -1475,6 +1475,15 @@ function markdownToSpeech(md: string): { text: string; headings: string[]; h1?: 
 			listItem = true;
 			continue;
 		}
+		// A table row is one sentence: its cells with commas between them.
+		if (/^\s*\|.*\|\s*$/.test(line)) {
+			flush();
+			const cells = line.trim().slice(1, -1).split(/(?<!\\)\|/).map(inline).filter(Boolean);
+			if (cells.length) buf.push(cells.join(", "));
+			listItem = true;
+			flush();
+			continue;
+		}
 		const t = inline(line.replace(/^\s*>+\s?/, "").replace(/\|/g, " "));
 		if (t) buf.push(t);
 	}
