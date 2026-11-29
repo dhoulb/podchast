@@ -276,6 +276,13 @@ export const CLARIFICATIONS: Clarification[] = [
 		after: "Making an eff ton of money. What the F. Some bull ess. Not doing S. Six months on heroin. Nothing would effing change. A B.",
 	},
 	{
+		id: "label-number",
+		why: 'A table row made into text can read "Step: 1. Competitor sites." Edge pauses at the colon and says "1." as a new sentence (Dave, 29 Nov 2026). A colon right before a number at the end of a sentence goes.',
+		apply: (t) => t.replace(/(\p{L}): (\d{1,4})\.(?=\s|$)/gu, "$1 $2."),
+		before: "Step: 1. Competitor sites. Chapter: 12. The end. Time: 10:30. It costs: 5.50 a month.",
+		after: "Step 1. Competitor sites. Chapter 12. The end. Time: 10:30. It costs: 5.50 a month.",
+	},
+	{
 		id: "number-plus",
 		why: 'Edge reads "25,000+" as "twenty five zero zero zero plus" (Dave, 24 Nov 2026). The "+" after a number becomes " plus", and the commas come out of the number, so it is read "twenty five thousand plus".',
 		apply: (t) => t.replace(/(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+)\+(?![\w+])/g, (_m, n: string) => `${n.replace(/,/g, "")} plus`),
@@ -314,10 +321,10 @@ export const CLARIFICATIONS: Clarification[] = [
 	},
 	{
 		id: "sentence-pause",
-		why: 'A full stop gives only 440 ms, which sounds rushed. ".;" gives about 750 ms, and Edge does not read the ";". Not after short forms such as "Dr." or "U.S.".',
+		why: 'A full stop gives only 440 ms, which sounds rushed. ".;" gives about 750 ms, and Edge does not read the ";". Not after short forms such as "Dr." or "U.S.". Not after a closing quote (\'"deleted".\'): Edge reads ".;" there as "dot" (Dave, 29 Nov 2026).',
 		langs: ["*"],
 		apply: (t) => {
-			const re = new RegExp(String.raw`(?<!\b(?:${ABBR}))(?<=[\p{Ll}%)]{2}|\p{N}|[\p{Ll}\p{N}%)]["”’])\.(["”’]?)(?=[ \t]+["“‘(]?\p{Lu})`, "gu");
+			const re = new RegExp(String.raw`(?<!\b(?:${ABBR}))(?<=[\p{Ll}%)]{2}|\p{N})\.(["”’]?)(?=[ \t]+["“‘(]?\p{Lu})`, "gu");
 			// Edge does not end a sentence at ".;", and it cuts a sentence of about 490 characters before its last word (24 Nov 2026).
 			// So a full stop stays plain (a real sentence end) where the next ".;" would make Edge's sentence longer than EDGE_SENTENCE.
 			const stops = [...t.matchAll(re)].map((m) => m.index + 1 + m[1].length);
@@ -332,8 +339,8 @@ export const CLARIFICATIONS: Clarification[] = [
 			});
 			return t.replace(re, (m, q: string, offset: number) => (marked.has(offset + 1 + q.length) ? `.${q};` : m));
 		},
-		before: 'They set goals. But it is hard. She said "it works." Then Dr. Smith left the U.S. Army.',
-		after: 'They set goals.; But it is hard.; She said "it works."; Then Dr. Smith left the U.S. Army.',
+		before: 'They set goals. But it is hard. She said "it works." Then Dr. Smith left the U.S. Army. It says "gone". Groups went.',
+		after: 'They set goals.; But it is hard.; She said "it works."; Then Dr. Smith left the U.S. Army.; It says "gone". Groups went.',
 	},
 	{
 		id: "paragraph-pause",

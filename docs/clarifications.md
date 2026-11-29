@@ -50,11 +50,12 @@ Do not add a rule from a guess. A rule must come from a clip that shows the prob
 | `ie-eg` | "i.e.", "ie", "e.g.", "eg" read as letters | "i.e." → "that is,", "e.g." → "for example," (Dave, 18 Nov 2026) |
 | `letter-plurals` | "the three Rs" → maybe "the three rupees" | "the three R's" (after a number only) |
 | `masked-words` | "f*ck" → "F asterisk CK", "f*cking" → "F asterisk king" | The masked swear word becomes its first letter: "F", "S". Next to other letters, the letter's name: "effing", "eff ton", "bull ess" (Edge reads "F-ing" as "fing" and "bull-S" as "bulless"). A masked word that is not a swear word is written out ("her*in" → "heroin"). A footnote "*" is not changed. Dave, 18 Nov 2026. |
+| `label-number` | "Step: 1. Competitor sites." → "step … (new sentence) one" | "Step 1." The colon before a number at the end of a sentence goes. Not "10:30" or "5.50". |
 | `number-plus` | "25,000+" → "twenty five zero zero zero plus" | "25000 plus" ("twenty five thousand plus"). Also "60+" → "60 plus". Not "+1 415", "C++" or "Nike+". |
 | `mount` | "Mt. Everest", "Mt Fuji" → "M T Everest" | "Mount Everest" |
 | `year-on-year` | "YoY" → "why a why" | "year on year" ("year over year" in en-US). Also QoQ, MoM. |
 | `fiscal-year` | "FY25" → "F Y 2025" | "financial year 2025", or "fiscal year 2025" in en-US. No country: no change. |
-| `sentence-pause` | A full stop gives 440 ms, which sounds rushed | ".;" after a full stop: about 750 ms. Not after short forms (Dr., Mr., No., U.S., J.). |
+| `sentence-pause` | A full stop gives 440 ms, which sounds rushed | ".;" after a full stop: about 750 ms. Not after short forms (Dr., Mr., No., U.S., J.). Not after a closing quote (`"deleted".`), where Edge reads ".;" as "dot". |
 | `paragraph-pause` | Paragraphs in one request get 440 ms | ". .." at the end of each paragraph: about 1 s. After "?", "!" or a quote: "? . ..". A colon or a list item with no mark gets a full stop. |
 
 ## What Edge already reads well
@@ -146,6 +147,7 @@ Whisper hides some sounds. It wrote "1-2x" as "1-2 XA", and it left out the "I" 
 - 24 Nov 2026: `number-plus` (Dave heard "twenty five zero zero zero plus"). Also: a list item that wraps onto a second line is one sentence now (PR #78), not two paragraphs with a pause.
 
 - 24 Nov 2026, later: Edge cut a long run of `.;` sentences at about 490 characters (Serendipity episode). `sentence-pause` now keeps a plain full stop every 400 characters or less.
+- 29 Nov 2026: Trajectory market thesis episode. `label-number` ("Step: 1."). `sentence-pause` no longer marks `".` (Edge said "dot"). The read page keeps a wrapped list line in its list item (it made a new paragraph).
 
 ## Ideas not done yet
 
